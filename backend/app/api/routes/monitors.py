@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -12,7 +14,15 @@ from app.core.errors import APIError
 from app.core.net import UnsafeTargetError, validate_target
 from app.db.base import utcnow
 from app.db.session import get_db
-from app.models import Incident, IncidentStatus, Monitor, MonitorCheck, MonitorStatus, User
+from app.models import (
+    Incident,
+    IncidentStatus,
+    Monitor,
+    MonitorCheck,
+    MonitorStatus,
+    NotificationChannel,
+    User,
+)
 from app.schemas.monitor import MonitorCreate, MonitorDetail, MonitorOut, MonitorUpdate
 from app.schemas.monitoring import (
     CheckOut,
@@ -21,6 +31,7 @@ from app.schemas.monitoring import (
     IncidentPage,
     ManualCheckResult,
 )
+from app.services import notifications
 from app.services import scheduler as scheduler_service
 from app.services import uptime as uptime_service
 
@@ -44,13 +55,47 @@ def to_out(db: Session, monitor: Monitor, model=MonitorOut, **extra) -> MonitorO
     ).scalar_one_or_none()
     return model(
         **MonitorOut.model_validate(monitor).model_dump(
-            exclude={"uptime_24h", "sparkline", "open_incident_id"}
+            exclude={"uptime_24h", "sparkline", "open_incident_id", "routing"}
         ),
         uptime_24h=uptime_service.uptime(db, monitor.id, "24h")["uptime"],
         sparkline=uptime_service.sparkline(db, monitor.id),
         open_incident_id=open_incident,
         **extra,
     )
+
+
+def _routing_detail(db: Session, monitor: Monitor) -> dict[str, Any]:
+    """The effective rule for each event, computed once in the detail route."""
+    return {
+        "down": notifications.resolve_route(db, monitor, recovered=False).as_dict(),
+        "recovered": notifications.resolve_route(db, monitor, recovered=True).as_dict(),
+    }
+
+
+def _validate_routes(db: Session, user_id: int, changes: dict[str, Any]) -> None:
+    """Reject channel ids the account does not own, before anything is written.
+
+    JSON columns cannot carry a foreign key, so ownership is checked here and
+    again at delivery time. ``None`` (inherit) and ``[]`` (suppress) need no
+    check.
+    """
+    requested = {
+        channel_id
+        for key in ("notify_down_channel_ids", "notify_recovered_channel_ids")
+        for channel_id in (changes.get(key) or [])
+    }
+    if not requested:
+        return
+    owned = set(
+        db.execute(
+            select(NotificationChannel.id).where(
+                NotificationChannel.user_id == user_id,
+                NotificationChannel.id.in_(requested),
+            )
+        ).scalars().all()
+    )
+    if requested - owned:
+        raise APIError("unknown_channel", "A selected channel does not exist.", 422)
 
 
 @router.get("", response_model=list[MonitorOut], summary="List monitors")
@@ -79,6 +124,14 @@ def create_monitor(
             409,
         )
 
+    _validate_routes(
+        db,
+        user.id,
+        {
+            "notify_down_channel_ids": payload.notify_down_channel_ids,
+            "notify_recovered_channel_ids": payload.notify_recovered_channel_ids,
+        },
+    )
     monitor = Monitor(
         user_id=user.id,
         name=payload.name,
@@ -92,6 +145,8 @@ def create_monitor(
         degraded_ms=payload.degraded_ms or settings.default_degraded_ms,
         enabled=payload.enabled,
         status=MonitorStatus.PENDING if payload.enabled else MonitorStatus.PAUSED,
+        notify_down_channel_ids=payload.notify_down_channel_ids,
+        notify_recovered_channel_ids=payload.notify_recovered_channel_ids,
         next_check_at=utcnow(),
     )
     db.add(monitor)
@@ -113,6 +168,7 @@ def get_monitor(
         uptime={window: uptime_service.uptime(db, monitor.id, window) for window in ("24h", "7d", "30d")},
         response_series=uptime_service.response_series(db, monitor.id, hours=hours),
         avg_response_ms=uptime_service.average_response_ms(db, [monitor.id], hours=hours),
+        routing=_routing_detail(db, monitor),
     )
 
 
@@ -126,6 +182,10 @@ def update_monitor(
     if not changes:
         raise APIError("nothing_to_update", "No fields to update.", 400)
 
+    # Validate routing first: resume/pause below commits, and a rejected rule
+    # must leave the previous routing (and every other field) untouched.
+    _validate_routes(db, monitor.user_id, changes)
+
     if "url" in changes and changes["url"]:
         monitor.url = _validate_url(changes.pop("url"))
     if "enabled" in changes:
@@ -134,6 +194,13 @@ def update_monitor(
             scheduler_service.resume(db, monitor)
         else:
             scheduler_service.pause(db, monitor)
+
+    # Routing is tri-state and unlike every other field here, an explicit
+    # ``None`` means "reset to the account default rule" — so it must be
+    # applied even when it is None.
+    for field in ("notify_down_channel_ids", "notify_recovered_channel_ids"):
+        if field in changes:
+            setattr(monitor, field, changes.pop(field))
     for field, value in changes.items():
         if value is not None:
             setattr(monitor, field, value)
@@ -161,7 +228,7 @@ async def run_check_now(
     monitor: Monitor = Depends(get_owned_monitor), db: Session = Depends(get_db)
 ) -> ManualCheckResult:
     """A real check against the real target — the same engine the scheduler uses."""
-    check, _ = await scheduler_service.run_manual_check(db, monitor)
+    check, _, outcome = await scheduler_service.run_manual_check(db, monitor)
     db.refresh(monitor)
     return ManualCheckResult(
         outcome=check.outcome,
@@ -170,6 +237,7 @@ async def run_check_now(
         error=check.error,
         monitor_status=monitor.status,
         checked_at=check.checked_at,
+        alert_routing=outcome.route.as_dict() if outcome is not None else None,
     )
 
 

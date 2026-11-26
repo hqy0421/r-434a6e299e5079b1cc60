@@ -1,4 +1,4 @@
-import { AlertTriangle, Bell, CheckCircle2, Circle } from "lucide-react";
+import { AlertTriangle, Bell, BellOff, CheckCircle2, Circle } from "lucide-react";
 import type { TimelineEntry } from "@/lib/types";
 import { clockTime } from "@/lib/utils";
 
@@ -6,6 +6,8 @@ const ICONS: Record<string, { icon: typeof Circle; color: string }> = {
   detected: { icon: AlertTriangle, color: "var(--color-down)" },
   failing: { icon: Circle, color: "var(--color-degraded)" },
   notified: { icon: Bell, color: "var(--color-accent)" },
+  suppressed: { icon: BellOff, color: "var(--color-ink-subtle)" },
+  not_delivered: { icon: BellOff, color: "var(--color-down)" },
   resolved: { icon: CheckCircle2, color: "var(--color-up)" },
 };
 

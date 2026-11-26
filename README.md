@@ -72,7 +72,8 @@ SSRF guard on a service whose whole job is making requests on someone else's beh
   resolved automatically on recovery with the downtime recorded and a timeline of what
   happened.
 - **Alerts** — Discord webhooks, Telegram bots and generic JSON webhooks, sent on down and on
-  recovery. Credentials are encrypted at rest and masked in the UI.
+  recovery, with per-monitor routing so production and rehearsal services page different
+  on-call lines. Credentials are encrypted at rest and masked in the UI.
 - **Uptime** — 24 h / 7 d / 30 d windows computed from stored checks, which say when the
   data does not cover the whole window.
 - **Status pages** — public, server-rendered, auto-refreshing, and deliberately free of URLs
@@ -206,6 +207,30 @@ Each channel keeps delivered/failed counters and its last error, and has a **Tes
 that sends a real alert. `NOTIFICATIONS_DRY_RUN=true` renders and records alerts without
 sending them — used by the test suite and handy for demos.
 
+### Routing a monitor's alerts
+
+One account often runs production and rehearsal services that must page different on-call
+lines. Each monitor therefore carries a rule per event — failure and recovery — with three
+states:
+
+| Rule | Where the alert goes |
+|---|---|
+| **Account default** (the default) | every enabled channel on the account, exactly as before |
+| **Only the channels I choose** | those channels and no others |
+| **Suppress** | nowhere — that event is turned off for this monitor |
+
+A monitor can only bind channels it owns. A chosen channel that is disabled or deleted is
+never delivered to and is never silently swapped for the account default — if all of a
+rule's channels are unavailable, nothing is sent. A malformed stored rule fails closed the
+same way rather than widening an alert to every channel.
+
+The applied rule is recorded rather than inferred: the monitor detail shows what each event
+would do right now (including skipped channels and why), "Run check now" returns the rule it
+used when it opened or resolved an incident, and the incident timeline holds a structured
+entry (`Alert sent — monitor rule …`, `Alert suppressed …`, `Alert not sent — no available
+channels …`). Automatic and manual checks resolve through the same path. Public status pages
+strip these entries, so no channel name or routing rule is exposed there.
+
 ---
 
 ## Status pages
@@ -279,7 +304,7 @@ on their own. The public status page is at <http://localhost:3000/status/acme>.
 make test
 ```
 
-32 tests. Checks are routed into the app's own `/demo` endpoints through an ASGI transport,
+50 tests. Checks are routed into the app's own `/demo` endpoints through an ASGI transport,
 so the engine runs against real HTTP responses without touching the network.
 
 - **engine**: healthy, slow (degraded), wrong status, timeout, and a private target refused
@@ -289,6 +314,10 @@ so the engine runs against real HTTP responses without touching the network.
 - **scheduler**: claiming pushes the next check forward, paused monitors are never claimed,
   jitter stays within bounds, a tick runs and records checks, concurrency is bounded without
   dropping work
+- **routing**: the account default, per-event channel rules, suppression, ownership and
+  fail-closed validation, disabled/deleted channels skipped, the same rule for manual and
+  automatic checks, a malformed rule failing closed, the public page hiding routing, and the
+  additive column migration on an older database
 - **API**: authentication, ownership (another account gets 404), private URLs and forbidden
   headers refused, "Run check now", uptime and partial windows, masked credentials
 - **status pages**: public with no session, no URLs leaked, unpublished pages hidden
@@ -333,6 +362,9 @@ This is a portfolio-scale system, and it is honest about where that shows:
 - **SQLite.** Fine for local use and the demo; use PostgreSQL for anything shared.
 - **Alerting is fire-and-forget.** A failed delivery is recorded on the channel and the
   incident timeline but not retried.
+- **Manual and scheduled checks can race.** A manual check overlapping the scheduler can have
+  both sessions see no open incident and both open one. Each resolves the same routing rule,
+  but a duplicate alert is possible.
 
 ---
 
@@ -350,12 +382,12 @@ backend/
       scheduler.py      claim · bounded workers · jitter · lifecycle
       checker.py        one request, classified; never raises
       incidents.py      the state machine
-      notifications.py  Discord · Telegram · webhook, dry-run mode
+      notifications.py  channels, per-monitor routing, dry-run mode
       uptime.py         windows, series, sparklines, dashboard figures
       http_client.py    the shared AsyncClient
     seed.py       demo account with real history
     cli.py        init-db · prune-checks
-  tests/          32 tests
+  tests/          50 tests
 frontend/
   src/
     app/(app)/    overview · monitors/[id] · incidents · channels · status-pages

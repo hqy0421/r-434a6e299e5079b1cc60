@@ -28,6 +28,9 @@ export interface Monitor {
   next_check_at: string | null;
   last_response_ms: number | null;
   last_error: string | null;
+  // Raw routing configuration: null = account default, [] = suppressed.
+  notify_down_channel_ids: number[] | null;
+  notify_recovered_channel_ids: number[] | null;
   created_at: string;
   uptime_24h: number | null;
   sparkline: (number | null)[];
@@ -46,6 +49,35 @@ export interface MonitorDetail extends Monitor {
   uptime: Record<string, UptimeWindow>;
   response_series: { at: string; avg_ms: number | null; checks: number; failures: number }[];
   avg_response_ms: number | null;
+  routing: MonitorRouting;
+}
+
+export type RouteMode = "inherit" | "custom" | "suppress" | "invalid";
+export type RouteStatus = "active" | "suppressed" | "no_recipients" | "invalid";
+
+/** What a monitor's rule means right now — computed by the API. */
+export interface RouteChannel {
+  id: number;
+  name: string | null;
+  type: string | null;
+  enabled: boolean;
+  reason: "disabled" | "removed" | null;
+}
+
+export interface EffectiveRoute {
+  event: "down" | "recovered";
+  mode: RouteMode;
+  source: "monitor" | "account_default";
+  configured_channel_ids: number[] | null;
+  effective_channels: { id: number; name: string; type: string; enabled: boolean }[];
+  skipped: { id: number; name: string | null; reason: string }[];
+  suppressed: boolean;
+  status: RouteStatus;
+}
+
+export interface MonitorRouting {
+  down: EffectiveRoute;
+  recovered: EffectiveRoute;
 }
 
 export interface Check {
@@ -101,6 +133,7 @@ export interface ManualCheckResult {
   error: string | null;
   monitor_status: MonitorState;
   checked_at: string;
+  alert_routing?: EffectiveRoute | null;
 }
 
 export interface Channel {

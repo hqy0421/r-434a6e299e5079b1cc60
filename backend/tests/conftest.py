@@ -83,3 +83,28 @@ def make_monitor(auth_client: TestClient) -> Callable[..., dict]:
         return response.json()
 
     return factory
+
+
+@pytest.fixture
+def make_channel(auth_client: TestClient) -> Callable[..., dict]:
+    """A webhook channel pointed at a bundled target.
+
+    ``/demo/healthy`` is exempt from the SSRF guard by identity, and the suite
+    runs in dry-run mode, so delivery never touches the network — assertions
+    read ``delivered_count`` from the channel list instead.
+    """
+
+    def factory(name: str = "Ops", *, enabled: bool = True) -> dict:
+        response = auth_client.post(
+            "/api/channels",
+            json={
+                "name": name,
+                "type": "webhook",
+                "config": {"url": f"{DEMO_BASE}/demo/healthy"},
+                "enabled": enabled,
+            },
+        )
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    return factory

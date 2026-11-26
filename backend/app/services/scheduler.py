@@ -204,13 +204,15 @@ class MonitorScheduler:
             if fresh is None or monitor is None:
                 return
             alert = notifications.build_alert(monitor, fresh, recovered=recovered)
-            results = await notifications.dispatch(db, monitor.user_id, alert)
-            if results:
-                incident_engine.note(
-                    fresh, "notified", f"Alert sent — {'; '.join(results)[:200]}"
-                )
+            outcome = await notifications.dispatch(db, monitor, alert, recovered=recovered)
+            note = notifications.routing_note(outcome)
+            if note is not None:
+                kind, message, meta = note
+                incident_engine.note(fresh, kind, message, meta)
                 db.commit()
-        logger.info("%s alert for monitor %s: %s", alert.kind, transition.monitor_id, results)
+        logger.info(
+            "%s alert for monitor %s: %s", alert.kind, transition.monitor_id, outcome.status
+        )
 
 
 scheduler = MonitorScheduler()
@@ -220,7 +222,9 @@ async def run_manual_check(db: Session, monitor: Monitor):
     """The "Run check now" button: the same engine, on demand.
 
     It does not touch the schedule — the next automatic check still happens
-    when it was going to.
+    when it was going to. Returns ``(check, transition, outcome)`` where
+    ``outcome`` is the dispatch result when the check opened or resolved an
+    incident, and ``None`` otherwise.
     """
     target = CheckTarget(
         url=monitor.url,
@@ -233,14 +237,20 @@ async def run_manual_check(db: Session, monitor: Monitor):
     result = await run_check(target)
     check, transition = incident_engine.record_check(db, monitor, result, manual=True)
 
+    outcome = None
     if transition.incident_opened or transition.incident_resolved:
         incident = transition.incident_opened or transition.incident_resolved
-        alert = notifications.build_alert(
-            monitor, incident, recovered=transition.incident_resolved is not None
-        )
-        await notifications.dispatch(db, monitor.user_id, alert)
+        recovered = transition.incident_resolved is not None
+        alert = notifications.build_alert(monitor, incident, recovered=recovered)
+        # Same resolution, same rule, same note as the scheduler's path.
+        outcome = await notifications.dispatch(db, monitor, alert, recovered=recovered)
+        note = notifications.routing_note(outcome)
+        if note is not None:
+            kind, message, meta = note
+            incident_engine.note(incident, kind, message, meta)
+            db.commit()
 
-    return check, transition
+    return check, transition, outcome
 
 
 def pause(db: Session, monitor: Monitor) -> None:

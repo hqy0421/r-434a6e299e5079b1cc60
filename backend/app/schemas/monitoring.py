@@ -71,6 +71,9 @@ class ManualCheckResult(BaseModel):
     error: str | None
     monitor_status: str
     checked_at: datetime
+    # The rule that was applied, present only when the check opened or resolved
+    # an incident (which is the only time an alert is sent).
+    alert_routing: dict[str, Any] | None = None
 
     @field_serializer("checked_at")
     def _as_utc(self, value: datetime) -> str | None:

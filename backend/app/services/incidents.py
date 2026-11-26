@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -148,16 +149,19 @@ def _resolve(incident: Incident, now: datetime) -> None:
     )
 
 
-def note(incident: Incident, kind: str, message: str) -> None:
+def note(incident: Incident, kind: str, message: str, meta: dict | None = None) -> None:
     """Append an entry — used for alert delivery and manual notes."""
-    incident.timeline = _append(incident.timeline, _entry(utcnow(), kind, message))
+    incident.timeline = _append(incident.timeline, _entry(utcnow(), kind, message, meta))
 
 
-def _entry(at: datetime, kind: str, message: str) -> dict[str, str]:
-    return {"at": at.isoformat(), "kind": kind, "message": message[:255]}
+def _entry(at: datetime, kind: str, message: str, meta: dict | None = None) -> dict[str, Any]:
+    entry: dict[str, Any] = {"at": at.isoformat(), "kind": kind, "message": message[:255]}
+    if meta:
+        entry["meta"] = meta
+    return entry
 
 
-def _append(timeline: list[dict] | None, entry: dict[str, str]) -> list[dict]:
+def _append(timeline: list[dict] | None, entry: dict[str, Any]) -> list[dict]:
     """Bounded and copied: JSON columns need a new list to be detected as dirty."""
     entries = list(timeline or [])
     entries.append(entry)

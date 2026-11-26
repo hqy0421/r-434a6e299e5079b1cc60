@@ -27,6 +27,18 @@ router = APIRouter(prefix="/api", tags=["status pages"])
 public_limit = RateLimiter(times=120, seconds=60, scope="status-page")
 
 RECENT_INCIDENT_DAYS = 14
+# Timeline entries a visitor may see. Alert-delivery entries are dropped: they
+# name channels and carry the applied routing rule, which is configuration.
+PUBLIC_TIMELINE_KINDS = {"detected", "failing", "resolved"}
+
+
+def _public_timeline(timeline: list[dict] | None) -> list[dict]:
+    """Whitelist and strip, so no channel name or routing rule leaks."""
+    return [
+        {"at": entry.get("at"), "kind": entry.get("kind"), "message": entry.get("message")}
+        for entry in (timeline or [])
+        if entry.get("kind") in PUBLIC_TIMELINE_KINDS
+    ]
 
 
 def _owned(db: Session, user: User, page_id: int) -> StatusPage:
@@ -193,7 +205,7 @@ def public_status(
                 started_at=incident.started_at,
                 resolved_at=incident.resolved_at,
                 duration_seconds=incident.duration_seconds,
-                timeline=incident.timeline or [],
+                timeline=_public_timeline(incident.timeline),
             )
             for incident, name in incidents
         ],

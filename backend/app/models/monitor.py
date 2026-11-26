@@ -53,6 +53,22 @@ class Monitor(Base, TimestampMixin):
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     status: Mapped[str] = mapped_column(String(16), default=MonitorStatus.PENDING, index=True)
 
+    # Per-monitor alert routing. ``None`` means "no dedicated rule" and the
+    # account's enabled channels are used, exactly as before this feature.
+    # ``[]`` is an explicit choice: that event type is suppressed. A list of
+    # ids binds the monitor to those channels only.
+    #
+    # ``none_as_null=True`` matters: the default JSON type would store Python
+    # ``None`` as the text ``null`` rather than SQL NULL, leaving old rows
+    # (NULL after the additive migration) and new rows as two representations
+    # of the same state.
+    notify_down_channel_ids: Mapped[list[int] | None] = mapped_column(
+        JSON(none_as_null=True), default=None
+    )
+    notify_recovered_channel_ids: Mapped[list[int] | None] = mapped_column(
+        JSON(none_as_null=True), default=None
+    )
+
     consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
     last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     next_check_at: Mapped[datetime] = mapped_column(

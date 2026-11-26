@@ -8,6 +8,8 @@ import { useAsync } from "@/hooks/use-async";
 import { PageHeader } from "@/components/dashboard/shell";
 import { ResponseChart, Sparkline } from "@/components/dashboard/charts";
 import { IncidentTimeline } from "@/components/dashboard/incident-timeline";
+import { AlertRoutingCard } from "@/components/dashboard/alert-routing-card";
+import type { EffectiveRoute } from "@/lib/types";
 import {
   Button,
   Card,
@@ -28,10 +30,12 @@ export default function MonitorDetailPage({ params }: { params: Promise<{ id: st
   const monitor = useAsync(() => api.monitor(monitorId), `monitor:${monitorId}`, 15_000);
   const checks = useAsync(() => api.checks(monitorId, 25), `checks:${monitorId}`, 15_000);
   const incidents = useAsync(() => api.monitorIncidents(monitorId, 10), `incidents:${monitorId}`);
+  const channels = useAsync(() => api.channels(), "channels-for-routing");
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastRun, setLastRun] = useState<string | null>(null);
+  const [alertRouting, setAlertRouting] = useState<EffectiveRoute | null>(null);
 
   if (monitor.loading && !monitor.data) return <Spinner label="Loading monitor" />;
   if (monitor.error) return <ErrorNote message={monitor.error} />;
@@ -59,11 +63,13 @@ export default function MonitorDetailPage({ params }: { params: Promise<{ id: st
     setLastRun("Checking…");
     try {
       const result = await api.runCheck(monitorId);
+      const routing = result.alert_routing;
       setLastRun(
         result.error
           ? `${result.outcome.toUpperCase()} — ${result.error}`
           : `${result.status_code} OK · ${formatMs(result.response_ms)}`,
       );
+      setAlertRouting(routing ?? null);
       monitor.reload();
       checks.reload();
       incidents.reload();
@@ -123,6 +129,19 @@ export default function MonitorDetailPage({ params }: { params: Promise<{ id: st
         {lastRun ? (
           <span aria-live="polite" className="font-mono text-[11px] text-[var(--color-ink)]">
             {lastRun}
+          </span>
+        ) : null}
+        {alertRouting ? (
+          <span className="text-[11px] text-[var(--color-ink-muted)]">
+            alert{" "}
+            <span className="font-mono">
+              {alertRouting.suppressed
+                ? "suppressed"
+                : alertRouting.effective_channels.length === 0
+                  ? "not sent — no available channels"
+                  : `→ ${alertRouting.effective_channels.map((channel) => channel.name).join(", ")}`}
+            </span>
+            {alertRouting.source === "account_default" ? " (account default)" : " (monitor rule)"}
           </span>
         ) : null}
       </div>
@@ -215,6 +234,15 @@ export default function MonitorDetailPage({ params }: { params: Promise<{ id: st
             </div>
           </CardBody>
         </Card>
+      </div>
+
+      <div className="mt-4">
+        <AlertRoutingCard
+          detail={detail}
+          channels={channels.data ?? []}
+          channelsLoading={channels.loading && !channels.data}
+          onSaved={() => monitor.reload()}
+        />
       </div>
 
       <Card className="mt-4">
